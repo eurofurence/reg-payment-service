@@ -7,8 +7,21 @@
 A backend service
 Implemented in go.
 
-Command line arguments
-```-config <path-to-config-file> [-migrate-database]```
+## Command line arguments
+
+```sh
+./main --config path/to/config.yaml
+```
+
+| Flag | Environment variable | Purpose |
+| --- | --- | --- |
+| `--config`, `-c` | `CONFIG_FILE` | Path to the required configuration file |
+| `--migrate-database`, `-m` | `MIGRATE_DATABASE` | Run database migrations before startup |
+| `--ecs-json-logging` | `ECS_JSON_LOGGING` | Enable JSON logging |
+
+Both switches default to false. Command line flags take precedence over environment
+variables. For example, `--migrate-database=false` overrides `MIGRATE_DATABASE=true`.
+Single-dash names such as `-config` still work. Use `--help` or `-h` to see all options.
 
 ## Installation
 
