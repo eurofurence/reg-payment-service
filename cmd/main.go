@@ -1,39 +1,35 @@
 package main
 
 import (
+	"context"
 	"errors"
-	"flag"
+	"fmt"
 	"net/http"
+	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
+	"time"
 
-	"github.com/eurofurence/reg-payment-service/internal/repository/downstreams/authservice"
-
-	"github.com/eurofurence/reg-payment-service/internal/repository/database/inmemory"
-	"github.com/eurofurence/reg-payment-service/internal/repository/downstreams/attendeeservice"
-	"github.com/eurofurence/reg-payment-service/internal/repository/downstreams/cncrdadapter"
+	"github.com/urfave/cli/v2"
 
 	"github.com/eurofurence/reg-payment-service/internal/config"
 	"github.com/eurofurence/reg-payment-service/internal/interaction"
 	"github.com/eurofurence/reg-payment-service/internal/logging"
 	"github.com/eurofurence/reg-payment-service/internal/repository/database"
+	"github.com/eurofurence/reg-payment-service/internal/repository/database/inmemory"
 	"github.com/eurofurence/reg-payment-service/internal/repository/database/mysql"
+	"github.com/eurofurence/reg-payment-service/internal/repository/downstreams/attendeeservice"
+	"github.com/eurofurence/reg-payment-service/internal/repository/downstreams/authservice"
+	"github.com/eurofurence/reg-payment-service/internal/repository/downstreams/cncrdadapter"
 	"github.com/eurofurence/reg-payment-service/internal/server"
-
-	"context"
-	"os"
-	"os/signal"
-	"syscall"
-	"time"
 )
 
-var errHelpRequested = errors.New("help text was requested")
-
-var (
-	showHelp       bool
-	migrate        bool
-	ecsJsonLogging bool
+type options struct {
 	configFilePath string
-)
+	migrate        bool
+	ecsJSONLogging bool
+}
 
 const (
 	envDbPassword = "REG_SECRET_DB_PASSWORD"
@@ -41,25 +37,64 @@ const (
 )
 
 func main() {
-	ctx, cancel := context.WithCancel(context.Background())
-
-	err := parseArgs()
-
-	logging.SetupLogging("payment-service", ecsJsonLogging)
-	logger := logging.NewLogger()
-
-	if err != nil {
-		if !errors.Is(err, errHelpRequested) {
-			logger.Fatal("%v", err)
-		}
-		os.Exit(0)
+	if err := newApp(run).Run(os.Args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
+}
+
+func newApp(start func(options)) *cli.App {
+	var opts options
+	return &cli.App{
+		Name:            "reg-payment-service",
+		Usage:           "Run the registration payment service",
+		HideHelpCommand: true,
+		OnUsageError: func(_ *cli.Context, err error, _ bool) error {
+			return fmt.Errorf("%w (see --help)", err)
+		},
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:        "config",
+				Aliases:     []string{"c"},
+				EnvVars:     []string{"CONFIG_FILE"},
+				Usage:       "Path to the configuration file",
+				Required:    true,
+				Destination: &opts.configFilePath,
+			},
+			&cli.BoolFlag{
+				Name:        "migrate-database",
+				Aliases:     []string{"m"},
+				EnvVars:     []string{"MIGRATE_DATABASE"},
+				Usage:       "Perform database migrations before the service starts",
+				Destination: &opts.migrate,
+			},
+			&cli.BoolFlag{
+				Name:        "ecs-json-logging",
+				EnvVars:     []string{"ECS_JSON_LOGGING"},
+				Usage:       "Enable JSON logging",
+				Destination: &opts.ecsJSONLogging,
+			},
+		},
+		Action: func(*cli.Context) error {
+			if opts.configFilePath == "" {
+				return errors.New("no config file was provided")
+			}
+			start(opts)
+			return nil
+		},
+	}
+}
+
+func run(opts options) {
+	ctx, cancel := context.WithCancel(context.Background())
+	logging.SetupLogging("payment-service", opts.ecsJSONLogging)
+	logger := logging.NewLogger()
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 
 	logger.Debug("loading configuration")
-	conf, err := readConfigFile(logger)
+	conf, err := readConfigFile(opts.configFilePath)
 	if err != nil {
 		logger.Fatal("%v", err)
 	}
@@ -82,7 +117,7 @@ func main() {
 		}
 	})
 
-	if migrate {
+	if opts.migrate {
 		if err := repo.Migrate(); err != nil {
 			logger.Fatal("%v", err)
 		}
@@ -131,28 +166,7 @@ func main() {
 	}
 }
 
-func parseArgs() error {
-	flag.BoolVar(&showHelp, "h", false, "Displays the help text")
-	flag.StringVar(&configFilePath, "config", "", "The path to a configuration file")
-	flag.BoolVar(&migrate, "migrate-database", false, "Performs database migrations before the service starts")
-	flag.BoolVar(&ecsJsonLogging, "ecs-json-logging", false, "Enable json logging")
-
-	flag.Parse()
-
-	if showHelp {
-		flag.PrintDefaults()
-		return errHelpRequested
-	}
-
-	if configFilePath == "" {
-		flag.PrintDefaults()
-		return errors.New("no config file was provided")
-	}
-
-	return nil
-}
-
-func readConfigFile(logger logging.Logger) (*config.Application, error) {
+func readConfigFile(configFilePath string) (*config.Application, error) {
 	fi, err := os.Stat(configFilePath)
 	if err != nil {
 		return nil, err
